@@ -1,0 +1,58 @@
+name: Deploy GitHub Pages
+# 禁止 on.push：由 Agent 预检通过后 workflow_dispatch，避免写文件就烧 runner
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install
+        run: |
+          if [ -f package-lock.json ]; then npm ci || npm install; else npm install; fi
+      - name: Build
+        run: npm run build -- --base=./
+
+      - name: Resolve artifact dir
+        id: out
+        run: |
+          for d in "$ARTIFACT_DIR" dist dist/*/browser dist/* build out site _site .output/public docs/.vitepress/dist .vitepress/dist _fork_page_out; do
+            if [ -n "$d" ] && [ -f "$d/index.html" ]; then
+              printf 'dir=%s\n' "$d" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "未找到构建产物目录：候选目录没有 index.html（预期：$ARTIFACT_DIR）" >&2
+          exit 1
+        env:
+          ARTIFACT_DIR: "dist"
+
+      - name: Adapt asset paths for GitHub Pages
+        continue-on-error: true
+        run: node .github/scripts/fix-pages-base.mjs "$ARTIFACT_DIR" "/${{ github.event.repository.name }}/"
+        env:
+          ARTIFACT_DIR: ${{ steps.out.outputs.dir }}
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ steps.out.outputs.dir }}
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
